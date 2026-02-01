@@ -1,4 +1,5 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
+import { useFrame } from '@react-three/fiber'
 import { OrbitControls, Grid, Html, Line } from '@react-three/drei'
 import useSWR from 'swr'
 import { Station } from './Station'
@@ -55,12 +56,8 @@ const calculateOrderState = (order: RawOrder) => {
                     break
                 }
                 // If it has a date/value (e.g. "12-Jan"), it is completed at this step.
-                // Continue to next step loop to see if *that* one is the active one.
-                // If this is the last step and it has a value, order is 'C' (Complete)
-                // But usually we want to find the *first* empty or 'P' step.
             } else {
                 // Empty value means "WIP" or "Waiting" at this step
-                // This is our active step
                 currentStep = step
                 status = 'F' // Floor/WIP
                 break
@@ -125,6 +122,9 @@ const fetcher = (path: string) => {
 
 // Dynamic Flow Line Component
 function ProcessFlow({ steps, layout }: { steps: string[], layout: Record<string, { position: readonly [number, number, number] }> }) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const lineRef = useRef<any>(null)
+
     const points = useMemo(() => {
         const ptrs: [number, number, number][] = []
         if (steps.length < 2) return ptrs
@@ -144,29 +144,30 @@ function ProcessFlow({ steps, layout }: { steps: string[], layout: Record<string
             // Smart Routing
             if (p1[2] !== p2[2]) {
                 // Row Change (Zig-Zag)
-                // 1. Go Right (out of station)
                 ptrs.push([p1[0] + 5, 0.5, p1[2]])
-                // 2. Go Down (halfway to next row)
                 const midZ = (p1[2] + p2[2]) / 2
                 ptrs.push([p1[0] + 5, 0.5, midZ])
-                // 3. Go Left (to align with next station start) - simplified to just cross
                 ptrs.push([p2[0] - 5, 0.5, midZ])
-                // 4. Go Down (to next row)
                 ptrs.push([p2[0] - 5, 0.5, p2[2]])
-                // 5. Go Right (into next station)
                 ptrs.push(p2 as [number, number, number])
             } else {
-                // Straight line
                 ptrs.push(p2 as [number, number, number])
             }
         }
         return ptrs
     }, [steps, layout])
 
+    useFrame((_state, delta) => {
+        if (lineRef.current && lineRef.current.material) {
+            lineRef.current.material.dashOffset -= delta * 2
+        }
+    })
+
     if (points.length === 0) return null
 
     return (
         <Line
+            ref={lineRef}
             points={points}
             color="#fbbf24"
             lineWidth={3}
@@ -187,7 +188,7 @@ export function FactoryScene() {
         onError: (err) => console.error("SWR Error:", err)
     })
 
-    // Memoize extracted data (prevents dependency warnings)
+    // Memoize extracted data
     const ordersData = useMemo(() => apiData?.orders || [], [apiData])
     const availableSteps = useMemo(() => apiData?.availableSteps || [], [apiData])
 
@@ -235,7 +236,7 @@ export function FactoryScene() {
                     <div>Status: {error ? '❌ Error' : isLoading ? '⏳ Loading...' : '✅ Active'}</div>
                     {error && <div className="text-red-400 break-words mt-1">{error.message || 'Unknown Error'}</div>}
                     <div>Orders: {orders.length}</div>
-                    <div>Product Line: {Object.keys(stationLayout).length} Stations</div>
+                    <div>Product Line: {Object.countValues ? '?' : Object.keys(stationLayout).length} Stations</div>
                 </div>
             </Html>
 
@@ -277,6 +278,7 @@ export function FactoryScene() {
                 return orders.map((order) => {
                     // Normalize step matching
                     const stepName = order.currentStep
+                    // Try exact match first, then case-insensitive
                     const matchKey = Object.keys(stationLayout).find(k => k === stepName || k.toLowerCase() === stepName?.toLowerCase())
                     const stationConfig = matchKey ? stationLayout[matchKey] : null
 
@@ -331,17 +333,12 @@ export function FactoryScene() {
                 })
             })()}
 
-            {/* Camera Controls: Swapped to Map-Style (Left=Pan, Right=Rotate) */}
+            {/* Camera Controls: Standard with Explicit Pan Enabled */}
             <OrbitControls
                 makeDefault
                 enablePan={true}
                 enableRotate={true}
                 enableZoom={true}
-                mouseButtons={{
-                    LEFT: 2, // THREE.MOUSE.PAN
-                    MIDDLE: 1, // THREE.MOUSE.DOLLY
-                    RIGHT: 0 // THREE.MOUSE.ROTATE
-                }}
                 minDistance={5}
                 maxDistance={150}
                 minPolarAngle={0}
