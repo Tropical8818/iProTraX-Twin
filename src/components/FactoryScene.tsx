@@ -164,17 +164,22 @@ function calculateOrderState(order: RawOrder): { currentStep: string, status: Pr
 }
 
 const fetcher = (path: string) => {
-    const token = localStorage.getItem('ipro_twin_api_key')
+    const apiKey = localStorage.getItem('ipro_twin_api_key')
     const baseUrl = localStorage.getItem('ipro_twin_api_url')
+
+    // console.log("[Twin] Using API Key:", apiKey ? apiKey.slice(0, 10) + '...' : 'NONE')
 
     // Construct full URL if base provided, otherwise use path (proxy)
     const url = baseUrl ? `${baseUrl.replace(/\/$/, '')}${path}` : path
 
     const headers: HeadersInit = {}
-    if (token) {
-        headers['Authorization'] = `Bearer ${token}`
+    if (apiKey) {
+        headers['Authorization'] = `Bearer ${apiKey}`
     }
-    return fetch(url, { headers }).then(async r => {
+    return fetch(url, {
+        headers,
+        credentials: 'omit' // STRICT MODE: Do not send cookies (prevents "Ghost Login" via localhost cookies)
+    }).then(async r => {
         if (!r.ok) {
             const txt = await r.text()
             throw new Error(`${r.status}: ${txt.slice(0, 50)}`)
@@ -200,6 +205,9 @@ export function FactoryScene() {
     // Get unique steps for debug
     const uniqueSteps = [...new Set(orders.map(o => o.currentStep))]
 
+    // Read Settings (On mount)
+    const showGrid = localStorage.getItem('ipro_twin_show_grid') !== 'false'
+
     return (
         <>
             {/* Debug Overlay */}
@@ -216,17 +224,19 @@ export function FactoryScene() {
             <directionalLight position={[10, 10, 5]} intensity={1} castShadow />
 
             {/* Floor Grid */}
-            <Grid
-                position={[0, -0.01, 0]}
-                args={[100, 100]}
-                cellSize={1}
-                cellThickness={0.5}
-                cellColor="#6f6f6f"
-                sectionSize={5}
-                sectionThickness={1}
-                sectionColor="#9d4b4b"
-                fadeDistance={50}
-            />
+            {showGrid && (
+                <Grid
+                    position={[0, -0.01, 0]}
+                    args={[100, 100]}
+                    cellSize={1}
+                    cellThickness={0.5}
+                    cellColor="#6f6f6f"
+                    sectionSize={5}
+                    sectionThickness={1}
+                    sectionColor="#9d4b4b"
+                    fadeDistance={50}
+                />
+            )}
 
             {/* FLOW LINES */}
             <ProcessFlow />
