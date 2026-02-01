@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { OrbitControls, Grid, Html } from '@react-three/drei'
+import { OrbitControls, Grid, Html, Line } from '@react-three/drei'
 import useSWR from 'swr'
 import { Station } from './Station'
 import { OrderBox } from './OrderBox'
@@ -10,7 +10,7 @@ export interface RawOrder {
     id: string
     woId: string
     status: string // 'P' | 'M' | 'F' | 'S' | 'C'
-    currentStep: string
+    currentStep: string // derived property or from API
     totalSteps: number
     productId: string
     startDate: string
@@ -19,6 +19,9 @@ export interface RawOrder {
     actualEnd?: string
     efficiency?: number
     operator?: string
+    // Added fields
+    steps?: string[]
+    data?: Record<string, string>
 }
 
 export interface ProcessedOrder extends RawOrder {
@@ -34,10 +37,41 @@ interface ApiResponse {
 }
 
 const calculateOrderState = (order: RawOrder) => {
-    const isDelayed = new Date() > new Date(order.dueDate)
+    // 1. Determine Current Step & Status
+    let currentStep = order.steps?.[0] || 'Unknown' // Default to first step
+    let status = 'WIP' // Default status
+
+    if (order.steps && order.data) {
+        // Iterate steps in order to find where the order currently is
+        for (const step of order.steps) {
+            const val = order.data[step]
+
+            // value exists?
+            if (val) {
+                if (val === 'P') {
+                    // Planned/Buffer at this step
+                    currentStep = step
+                    status = 'P'
+                    break
+                }
+                // If it has a date/value (e.g. "12-Jan"), it is completed at this step.
+                // Continue to next step loop to see if *that* one is the active one.
+                // If this is the last step and it has a value, order is 'C' (Complete)
+                // But usually we want to find the *first* empty or 'P' step.
+            } else {
+                // Empty value means "WIP" or "Waiting" at this step
+                // This is our active step
+                currentStep = step
+                status = 'F' // Floor/WIP
+                break
+            }
+        }
+    }
+
+    const isDelayed = order.dueDate ? new Date() > new Date(order.dueDate) : false
     let stateColor = "#3b82f6" // Default Blue (In Progress)
 
-    switch (order.status) {
+    switch (status) {
         case 'P': stateColor = "#eab308"; break; // Planner (Yellow)
         case 'M': stateColor = "#22c55e"; break; // Material (Green - Ready)
         case 'F': stateColor = "#3b82f6"; break; // Floor (Blue - WIP)
@@ -45,14 +79,16 @@ const calculateOrderState = (order: RawOrder) => {
         case 'C': stateColor = "#10b981"; break; // Complete (Emerald)
     }
 
-    if (isDelayed && order.status !== 'C') {
+    if (isDelayed && status !== 'C') {
         stateColor = "#ef4444" // Red (Delayed)
     }
 
     return {
+        currentStep,
+        status,
         stateColor,
         isDelayed,
-        progress: (1 / order.totalSteps) * 100 // Estimate
+        progress: (1 / (order.totalSteps || order.steps?.length || 1)) * 100 // Estimate
     }
 }
 
@@ -87,6 +123,63 @@ const fetcher = (path: string) => {
     })
 }
 
+// Dynamic Flow Line Component
+function ProcessFlow({ steps, layout }: { steps: string[], layout: Record<string, { position: readonly [number, number, number] }> }) {
+    const points = useMemo(() => {
+        const ptrs: [number, number, number][] = []
+        if (steps.length < 2) return ptrs
+
+        for (let i = 0; i < steps.length - 1; i++) {
+            const curr = layout[steps[i]]?.position
+            const next = layout[steps[i + 1]]?.position
+
+            if (!curr || !next) continue
+
+            // Start point (lifted slightly)
+            const p1 = [curr[0], 0.5, curr[2]] as const
+            const p2 = [next[0], 0.5, next[2]] as const
+
+            ptrs.push(p1 as [number, number, number])
+
+            // Smart Routing
+            if (p1[2] !== p2[2]) {
+                // Row Change (Zig-Zag)
+                // 1. Go Right (out of station)
+                ptrs.push([p1[0] + 5, 0.5, p1[2]])
+                // 2. Go Down (halfway to next row)
+                const midZ = (p1[2] + p2[2]) / 2
+                ptrs.push([p1[0] + 5, 0.5, midZ])
+                // 3. Go Left (to align with next station start) - simplified to just cross
+                ptrs.push([p2[0] - 5, 0.5, midZ])
+                // 4. Go Down (to next row)
+                ptrs.push([p2[0] - 5, 0.5, p2[2]])
+                // 5. Go Right (into next station)
+                ptrs.push(p2 as [number, number, number])
+            } else {
+                // Straight line
+                ptrs.push(p2 as [number, number, number])
+            }
+        }
+        return ptrs
+    }, [steps, layout])
+
+    if (points.length === 0) return null
+
+    return (
+        <Line
+            points={points}
+            color="#fbbf24"
+            lineWidth={3}
+            dashed
+            dashScale={1}
+            dashSize={2}
+            gapSize={1}
+            opacity={0.6}
+            transparent
+        />
+    )
+}
+
 export function FactoryScene() {
     // Poll every 2 seconds
     const { data: apiData, error, isLoading } = useSWR<ApiResponse>('/api/orders/all?status=active', fetcher, {
@@ -94,8 +187,9 @@ export function FactoryScene() {
         onError: (err) => console.error("SWR Error:", err)
     })
 
-    const ordersData = apiData?.orders || []
-    const availableSteps = apiData?.availableSteps || []
+    // Memoize extracted data (prevents dependency warnings)
+    const ordersData = useMemo(() => apiData?.orders || [], [apiData])
+    const availableSteps = useMemo(() => apiData?.availableSteps || [], [apiData])
 
     // Compute derived state for all orders
     const orders: ProcessedOrder[] = useMemo(() => ordersData.map(o => ({
@@ -162,6 +256,9 @@ export function FactoryScene() {
                     fadeDistance={100}
                 />
             )}
+
+            {/* Dynamic Process Flow Lines */}
+            <ProcessFlow steps={availableSteps} layout={stationLayout} />
 
             {/* Stations */}
             {Object.entries(stationLayout).map(([name, config]) => (
@@ -234,10 +331,17 @@ export function FactoryScene() {
                 })
             })()}
 
-            {/* Camera Controls: Enabled Pan and adjusted limits */}
+            {/* Camera Controls: Swapped to Map-Style (Left=Pan, Right=Rotate) */}
             <OrbitControls
                 makeDefault
                 enablePan={true}
+                enableRotate={true}
+                enableZoom={true}
+                mouseButtons={{
+                    LEFT: 2, // THREE.MOUSE.PAN
+                    MIDDLE: 1, // THREE.MOUSE.DOLLY
+                    RIGHT: 0 // THREE.MOUSE.ROTATE
+                }}
                 minDistance={5}
                 maxDistance={150}
                 minPolarAngle={0}
